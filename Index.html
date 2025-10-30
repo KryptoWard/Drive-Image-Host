@@ -1,0 +1,227 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Drive Image Host</title>
+  <!--
+    FR: Page d'interface pour l'hébergement d'images sur Google Drive.
+    EN: UI page for hosting images on Google Drive.
+  -->
+  <base target="_top">
+  <style>
+    :root{--bg:#0b0f17;--card:#111827;--muted:#94a3b8;--txt:#e5e7eb;--accent:#22d3ee}
+    body{margin:0;font-family:ui-sans-serif,system-ui,Segoe UI,Roboto,Arial;background:var(--bg);color:var(--txt)}
+    header{padding:24px 16px;text-align:center}
+    h1{margin:0 0 8px;font-size:24px}
+    p{margin:0;color:var(--muted)}
+    main{max-width:1000px;margin:0 auto;padding:16px}
+    .card{background:var(--card);border-radius:16px;padding:16px;box-shadow:0 10px 30px rgba(0,0,0,.25)}
+    .grid{display:grid;grid-template-columns:1fr;gap:16px}
+    @media(min-width:900px){.grid{grid-template-columns:1fr 2fr}}
+    .uploader{display:flex;gap:12px;align-items:center}
+    button,.btn{background:var(--accent);color:#041923;border:none;padding:10px 14px;border-radius:10px;font-weight:600;cursor:pointer}
+    .list{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:12px}
+    .item{background:#0f172a;border:1px solid #1f2937;border-radius:12px;overflow:hidden}
+    .thumb{aspect-ratio:4/3;display:flex;align-items:center;justify-content:center;background:#0b1220}
+    .thumb img{max-width:100%;max-height:100%;display:block}
+    .meta{padding:10px;font-size:14px}.meta b{display:block;margin-bottom:6px}
+    .row{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
+    .muted{color:var(--muted);font-size:12px}
+    .copy{background:#1e293b;color:#e2e8f0;border:1px solid #334155}
+    .danger{background:#ef4444;color:#fff}
+    .pill{font-size:11px;padding:2px 6px;border-radius:999px;background:#0b1220;border:1px solid #1f2937;color:#a5b4fc}
+  </style>
+</head>
+<body>
+<header>
+  <h1>Drive Image Host</h1>
+  <p>Upload → liens <code>view</code>/<code>download</code> prêts à coller partout.</p>
+</header>
+
+<main>
+  <div class="grid card">
+    <section>
+      <h2>Uploader une image</h2>
+      <!--
+        FR: Plus d’action/multipart : on lit le fichier en JS et on l'envoie en base64.
+        EN: No multipart/form-data: we read the file in JS and send it as base64 to the server.
+      -->
+      <form id="uploadForm" class="uploader">
+        <input id="fileInput" type="file" name="file" accept="image/*" required>
+        <button id="btnUpload" type="submit">Uploader</button>
+        <span id="status" class="muted"></span>
+      </form>
+      <p class="muted" style="margin-top:8px">Formats : PNG, JPG, GIF, WEBP, SVG, BMP</p>
+    </section>
+    <section>
+      <h2>Liens de l’upload</h2>
+      <div id="latest" class="card" style="background:#0b1220"></div>
+    </section>
+  </div>
+
+  <div class="card" style="margin-top:16px">
+    <h2 style="margin-top:0">Fichiers existants</h2>
+    <div class="list" id="list"></div>
+  </div>
+</main>
+
+<script>
+  /*
+    FR: Sections JS ci-dessous commentées en français et anglais pour la documentation GitHub.
+    EN: JS sections below are commented in French and English for GitHub documentation.
+  */
+
+  // Helpers / Aides
+  const $  = (s, el=document) => el.querySelector(s);
+
+  // Rendu d'un item (aperçu + boutons)
+  // FR: Crée un élément DOM pour afficher une vignette + actions (voir/copy/download/suppr).
+  // EN: Create a DOM element to display a thumbnail + actions (view/copy/download/delete).
+  function renderItem(f) {
+    const dateTxt = f.createdMs ? new Date(f.createdMs).toLocaleString() : '';
+    const div = document.createElement('div');
+    div.className = 'item';
+    div.innerHTML = `
+      <div class="thumb">
+        <img onerror="this.onerror=null;this.src='${f.directView}'"
+             src="https://drive.google.com/thumbnail?id=${f.id}&sz=w1200"
+             alt="${f.name}" loading="lazy">
+      </div>
+      <div class="meta">
+        <b title="${f.name}">${f.name}</b>
+        <div class="muted">
+          ${(f.size/1024).toFixed(0)} Ko · <span class="pill">${f.mimeType}</span>${dateTxt ? ' · ' + dateTxt : ''}
+        </div>
+        <div class="row">
+          <a class="btn" href="${f.webView}" target="_blank" rel="noopener">Voir sur Drive</a>
+          <button class="btn copy" data-val="${f.directView}">Copier view</button>
+          <button class="btn copy" data-val="${f.directDownload}">Copier download</button>
+          <button class="btn danger" data-del="${f.id}">Suppr.</button>
+        </div>
+      </div>
+    `;
+    return div;
+  }
+
+  // Erreurs / Errors
+  // FR: Affiche un message d'erreur dans un conteneur donné.
+  // EN: Show an error message inside a given container.
+  function showError(whereSel, msg) {
+    const el = $(whereSel);
+    el.innerHTML = `
+      <div class="item" style="border:none;background:#300">
+        <div class="meta">
+          <b>Erreur</b>
+          <div class="muted" style="white-space:pre-wrap">${(msg||'Erreur').toString()}</div>
+        </div>
+      </div>`;
+  }
+
+  // Liste (google.script.run → listFiles)
+  // FR: Récupère la liste côté serveur via google.script.run et met à jour l'UI.
+  // EN: Fetches list from server via google.script.run and updates the UI.
+  function refreshList(){
+    const wrap = $('#list');
+    wrap.innerHTML = '<div class="muted">Chargement…</div>';
+    google.script.run
+      .withSuccessHandler((data)=>{
+        if (!data || !data.ok) { showError('#list', (data && data.error) || 'Réponse invalide'); return; }
+        wrap.innerHTML = '';
+        if (!data.files?.length) { wrap.innerHTML = '<div class="muted">Aucun fichier.</div>'; return; }
+        data.files.forEach(f => wrap.appendChild(renderItem(f)));
+      })
+      .withFailureHandler(err => showError('#list', err && err.message || String(err)))
+      .listFiles();
+  }
+
+  // Délégation globale : Copier / Supprimer (marche même après re-render)
+  // FR: Écoute les clics délégués pour copier les liens ou supprimer un fichier.
+  // EN: Delegated click listener to copy links or delete a file (works after re-render).
+  document.addEventListener('click', async (e) => {
+  // COPY / COPIER
+  // FR: Copie l'URL dans le presse-papiers et affiche un retour visuel.
+  // EN: Copy the URL to clipboard and show a short visual feedback.
+    const copyBtn = e.target.closest('button.copy');
+    if (copyBtn) {
+      try {
+        await navigator.clipboard.writeText(copyBtn.dataset.val);
+        const t = copyBtn.textContent; copyBtn.textContent = 'Copié !';
+        setTimeout(()=> copyBtn.textContent = t, 1200);
+      } catch { alert("Impossible de copier dans le presse-papiers."); }
+      return;
+    }
+  // DELETE / SUPPRIMER
+  // FR: Demande confirmation, puis appelle la fonction serveur deleteFile.
+  // EN: Ask confirmation, then call server-side deleteFile.
+    const delBtn = e.target.closest('button.danger');
+    if (delBtn && delBtn.dataset.del) {
+      if (!confirm('Supprimer ce fichier ?')) return;
+      google.script.run
+        .withSuccessHandler(()=> refreshList())
+        .withFailureHandler(err => alert('Suppression impossible : ' + (err && err.message || err)))
+        .deleteFile(delBtn.dataset.del);
+    }
+  });
+
+  // Upload base64 (google.script.run → uploadBase64)
+  $('#uploadForm').addEventListener('submit', (e)=>{
+    // FR: Lit le fichier en base64 côté client, puis appelle uploadBase64 sur le serveur.
+    // EN: Read the file as base64 in the client then call server uploadBase64.
+    e.preventDefault();
+    const inp = $('#fileInput');
+    const file = inp.files[0];
+    if (!file) return;
+
+    const btn = $('#btnUpload');
+    const status = $('#status');
+    btn.disabled = true; status.textContent = 'Lecture fichier…';
+
+    const reader = new FileReader();
+    reader.onload = () => {
+      const dataUrl = reader.result;                 // "data:image/png;base64,AAAA..."
+      const base64  = (dataUrl.split(',')[1] || ''); // extrait la partie base64
+      status.textContent = 'Upload vers Drive…';
+
+      google.script.run
+        .withSuccessHandler((res)=>{
+          btn.disabled = false;
+          if (!res || !res.ok) { status.textContent = 'Erreur: ' + (res && res.error || 'inconnue'); return; }
+          status.textContent = 'Upload réussi ✔';
+          const f = res.file;
+
+          // Carte "dernier upload"
+          $('#latest').innerHTML = `
+            <div class="item" style="border:none">
+              <div class="thumb">
+                <img onerror="this.onerror=null;this.src='${f.directView}'"
+                     src="https://drive.google.com/thumbnail?id=${f.id}&sz=w1200"
+                     alt="${f.name}">
+              </div>
+              <div class="meta">
+                <b>${f.name}</b>
+                <div class="row">
+                  <a class="btn" href="${f.webView}" target="_blank" rel="noopener">Voir sur Drive</a>
+                  <button class="btn copy" data-val="${f.directView}">Copier view</button>
+                  <button class="btn copy" data-val="${f.directDownload}">Copier download</button>
+                </div>
+              </div>
+            </div>
+          `; // <-- backtick bien fermé ici
+
+          inp.value = '';
+          refreshList();
+        })
+        .withFailureHandler(err => { btn.disabled = false; status.textContent = 'Erreur: ' + (err && err.message || String(err)); })
+        .uploadBase64(file.name, file.type, base64);
+    };
+    reader.onerror = ()=> { btn.disabled = false; status.textContent = 'Erreur lecture fichier.'; };
+    reader.readAsDataURL(file);
+  });
+
+  // Boot
+  refreshList();
+</script>
+
+</body>
+</html>
